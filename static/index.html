@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pioneer Academy — Student, Fee & Attendance Portal</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- LOGIN OVERLAY -->
+  <div class="login-overlay" id="loginOverlay">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-logo">P</div>
+        <div>
+          <div class="brand-name" style="color:#0f172a;font-size:20px">Pioneer Academy</div>
+          <div class="muted">Admin Portal Sign In</div>
+        </div>
+      </div>
+      <form id="loginForm" class="login-form">
+        <div class="form-group">
+          <label>Username</label>
+          <input class="input" name="username" required autocomplete="username" placeholder="admin" />
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input class="input" type="password" name="password" required autocomplete="current-password" placeholder="••••••••" />
+        </div>
+        <div id="loginError" class="login-error"></div>
+        <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:11px">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-shell" id="appShell" style="display:none">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">P</div>
+        <div>
+          <div class="brand-name">Pioneer Academy</div>
+          <div class="brand-sub">Management Portal</div>
+        </div>
+      </div>
+
+      <nav class="nav-links" aria-label="Main Navigation">
+        <button class="nav-btn active" data-view="dashboard">
+          <span class="nav-icon">📊</span> Dashboard
+        </button>
+        <button class="nav-btn" data-view="students">
+          <span class="nav-icon">🎓</span> Students
+        </button>
+        <button class="nav-btn" data-view="courses">
+          <span class="nav-icon">📚</span> Courses &amp; Fee Structure
+        </button>
+        <button class="nav-btn" data-view="fees">
+          <span class="nav-icon">💳</span> Fees &amp; Payments
+        </button>
+        <button class="nav-btn" data-view="attendance">
+          <span class="nav-icon">🗓️</span> Attendance
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="db-badge">
+          <span class="dot-live"></span> SQLite Persistent Storage
+        </div>
+        <button class="btn btn-secondary btn-sm" id="logoutBtn" style="width:100%;margin-top:8px;justify-content:center">Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-toggle" id="menuToggle" aria-label="Toggle Menu">☰</button>
+          <div>
+            <div class="topbar-academy-tag">PIONEER ACADEMY</div>
+            <h1 class="page-title" id="pageTitle">Dashboard</h1>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-secondary" id="quickMarkAttBtn">+ Mark Attendance</button>
+          <button class="btn btn-primary" id="quickAddStudentBtn">+ Add Student</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- DASHBOARD VIEW -->
+        <section id="view-dashboard" class="view active">
+          <div class="kpi-grid" id="dashboardKpis"></div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h2>Pending &amp; Overdue Fees</h2>
+                <button class="btn-link" data-jump="fees">View all →</button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Student</th>
+                      <th>Fee</th>
+                      <th>Due Date</th>
+                      <th>Balance</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dashOverdueBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>Recent Payments</h2>
+                <button class="btn-link" data-jump="fees">Record payment →</button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Student</th>
+                      <th>Title</th>
+                      <th>Paid</th>
+                      <th>Method</th>
+                      <th>Date</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dashPaymentsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card mt-lg">
+            <div class="card-header">
+              <h2>Courses &amp; Enrollment Overview</h2>
+              <button class="btn-link" data-jump="courses">Manage courses →</button>
+            </div>
+            <div class="course-mini-grid" id="dashCoursesGrid"></div>
+          </div>
+        </section>
+
+        <!-- STUDENTS VIEW -->
+        <section id="view-students" class="view">
+          <div class="toolbar">
+            <div class="filters">
+              <input type="search" id="studentSearch" class="input" placeholder="Search name, roll no, email, phone..." />
+              <select id="studentCourseFilter" class="input">
+                <option value="">All Courses</option>
+              </select>
+              <select id="studentStatusFilter" class="input">
+                <option value="">All Statuses</option>
+                <option value="Active">Active</option>
+                <option value="Inactive">Inactive</option>
+                <option value="Graduated">Graduated</option>
+              </select>
+            </div>
+            <div class="toolbar-actions">
+              <button class="btn btn-secondary" id="exportStudentsBtn">Export CSV</button>
+              <button class="btn btn-primary" id="addStudentBtn">+ Add Student</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Roll No</th>
+                    <th>Student</th>
+                    <th>Course</th>
+                    <th>Contact</th>
+                    <th>Attendance</th>
+                    <th>Pending Fees</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="studentsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- COURSES & FEE STRUCTURE VIEW -->
+        <section id="view-courses" class="view">
+          <div class="toolbar">
+            <p class="muted">Define courses/batches and their standard fee structure (tuition, admission, material fees).</p>
+            <button class="btn btn-primary" id="addCourseBtn">+ Add Course</button>
+          </div>
+          <div class="courses-grid" id="coursesGrid"></div>
+        </section>
+
+        <!-- FEES & PAYMENTS VIEW -->
+        <section id="view-fees" class="view">
+          <div class="toolbar">
+            <div class="filters">
+              <input type="search" id="feeSearch" class="input" placeholder="Search student, roll no, fee title..." />
+              <select id="feeStatusFilter" class="input">
+                <option value="">All Statuses</option>
+                <option value="Paid">Paid</option>
+                <option value="Partial">Partial</option>
+                <option value="Pending">Pending</option>
+                <option value="Overdue">Overdue</option>
+              </select>
+              <select id="feeCourseFilter" class="input">
+                <option value="">All Courses</option>
+              </select>
+            </div>
+            <div class="toolbar-actions">
+              <button class="btn btn-secondary" id="exportFeesBtn">Export CSV</button>
+              <button class="btn btn-secondary" id="generateFeesBtn">⚡ Generate Monthly Fees</button>
+              <button class="btn btn-primary" id="addFeeBtn">+ New Fee Record</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Student</th>
+                    <th>Course</th>
+                    <th>Fee Title</th>
+                    <th>Due Date</th>
+                    <th>Total</th>
+                    <th>Paid</th>
+                    <th>Balance</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="feesTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ATTENDANCE VIEW -->
+        <section id="view-attendance" class="view">
+          <div class="tabs">
+            <button class="tab-btn active" data-att-tab="mark">Mark Daily Attendance</button>
+            <button class="tab-btn" data-att-tab="report">Attendance Summary Report</button>
+          </div>
+
+          <div id="att-tab-mark" class="att-pane active">
+            <div class="toolbar">
+              <div class="filters">
+                <select id="attCourseSelect" class="input"></select>
+                <input type="date" id="attDateInput" class="input" />
+              </div>
+              <div class="toolbar-actions">
+                <button class="btn btn-secondary" id="markAllPresentBtn">Mark All Present</button>
+                <button class="btn btn-primary" id="saveAttendanceBtn">Save Attendance</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Roll No</th>
+                      <th>Student Name</th>
+                      <th>Status</th>
+                      <th>Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody id="attendanceMarkBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div id="att-tab-report" class="att-pane">
+            <div class="toolbar">
+              <div class="filters">
+                <select id="attReportCourseFilter" class="input">
+                  <option value="">All Courses</option>
+                </select>
+              </div>
+              <button class="btn btn-secondary" id="exportAttReportBtn">Export CSV</button>
+            </div>
+            <div class="card">
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Roll No</th>
+                      <th>Student</th>
+                      <th>Course</th>
+                      <th>Present</th>
+                      <th>Late</th>
+                      <th>Absent</th>
+                      <th>Excused</th>
+                      <th>Total Days</th>
+                      <th>Rate</th>
+                    </tr>
+                  </thead>
+                  <tbody id="attendanceReportBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL BACKDROP -->
+  <div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modalTitle">Modal</h3>
+        <button class="modal-close" id="modalCloseBtn" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- DEDICATED PRINT / PDF SLIP CONTAINER -->
+  <div id="printSlipArea" class="print-only"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
