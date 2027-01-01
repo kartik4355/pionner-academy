@@ -32,10 +32,9 @@ def _compute_fee_status(amount: float, paid_amount: float, due_date: str) -> str
 
 
 class AcademyHandler(BaseHTTPRequestHandler):
-    server_version = "AcademyPortal/1.0"
+    server_version = "AcademyPortal/2.0"
 
     def log_message(self, format: str, *args) -> None:
-        # Clean concise server logging
         print(f"[{self.address_string()}] {format % args}")
 
     def _send_json(self, data, status: int = 200) -> None:
@@ -143,6 +142,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            parts = [p for p in path.split("/") if p]
             if path == "/api/dashboard":
                 self._handle_dashboard()
             elif path == "/api/courses":
@@ -155,6 +155,8 @@ class AcademyHandler(BaseHTTPRequestHandler):
                 self._handle_get_attendance(qs)
             elif path == "/api/attendance/report":
                 self._handle_attendance_report(qs)
+            elif len(parts) == 4 and parts[:3] == ["api", "attendance", "student"] and parts[3].isdigit():
+                self._handle_student_attendance_log(int(parts[3]))
             else:
                 self._send_error(404, "Endpoint not found")
         except Exception as exc:
@@ -163,6 +165,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        parts = [p for p in path.split("/") if p]
         try:
             body = self._read_json()
             if path == "/api/auth/login":
@@ -193,6 +196,8 @@ class AcademyHandler(BaseHTTPRequestHandler):
                 self._handle_create_fee(body)
             elif path == "/api/fees/generate":
                 self._handle_generate_fees(body)
+            elif len(parts) == 4 and parts[0] == "api" and parts[1] == "fees" and parts[2].isdigit() and parts[3] == "payments":
+                self._handle_add_fee_payment(int(parts[2]), body)
             elif path == "/api/attendance/bulk":
                 self._handle_bulk_attendance(body)
             else:
@@ -204,7 +209,11 @@ class AcademyHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_error(400, str(exc))
         except Exception as exc:
-            self._send_error(500, str(exc))
+            msg = str(exc)
+            if "unique" in msg.lower() or "duplicate" in msg.lower():
+                self._send_error(409, f"Duplicate record: {msg}")
+            else:
+                self._send_error(500, msg)
 
     def do_PUT(self) -> None:
         parsed = urlparse(self.path)
@@ -260,9 +269,9 @@ class AcademyHandler(BaseHTTPRequestHandler):
     def _handle_dashboard(self) -> None:
         today = date.today().isoformat()
         with get_connection() as conn:
-            total_students = conn.execute("SELECT COUNT(*) FROM students").fetchone()[0]
-            active_students = conn.execute("SELECT COUNT(*) FROM students WHERE status = 'Active'").fetchone()[0]
-            total_courses = conn.execute("SELECT COUNT(*) FROM courses").fetchone()[0]
+            total_students = list(conn.execute("SELECT COUNT(*) AS cnt FROM students").fetchone().values())[0]
+            active_students = list(conn.execute("SELECT COUNT(*) AS cnt FROM students WHERE status = 'Active'").fetchone().values())[0]
+            total_courses = list(conn.execute("SELECT COUNT(*) AS cnt FROM courses").fetchone().values())[0]
 
             fee_totals = conn.execute(
                 """
@@ -277,24 +286,24 @@ class AcademyHandler(BaseHTTPRequestHandler):
                 """
                 SELECT
                     COUNT(*) AS marked,
-                    SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END) AS present_count
+                    COALESCE(SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END), 0) AS present_count
                 FROM attendance
                 WHERE date = ?
                 """,
                 (today,),
             ).fetchone()
 
-            # Fallback to latest attendance date if today has none yet
             att_date = today
             if att_today["marked"] == 0:
-                latest = conn.execute("SELECT MAX(date) FROM attendance").fetchone()[0]
+                latest_row = conn.execute("SELECT MAX(date) AS max_dt FROM attendance").fetchone()
+                latest = latest_row["max_dt"] if latest_row else None
                 if latest:
                     att_date = latest
                     att_today = conn.execute(
                         """
                         SELECT
                             COUNT(*) AS marked,
-                            SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END) AS present_count
+                            COALESCE(SUM(CASE WHEN status IN ('Present', 'Late') THEN 1 ELSE 0 END), 0) AS present_count
                         FROM attendance
                         WHERE date = ?
                         """,
@@ -311,12 +320,13 @@ class AcademyHandler(BaseHTTPRequestHandler):
                 dict(r)
                 for r in conn.execute(
                     """
-                    SELECT f.id, f.title, f.paid_amount, f.amount, f.paid_date, f.payment_method, f.status,
+                    SELECT p.id, p.amount AS paid_amount, p.payment_date AS paid_date,
+                           p.payment_method, f.title, f.status,
                            s.full_name AS student_name, s.roll_no
-                    FROM fee_records f
+                    FROM fee_payments p
+                    JOIN fee_records f ON f.id = p.fee_id
                     JOIN students s ON s.id = f.student_id
-                    WHERE f.paid_amount > 0
-                    ORDER BY COALESCE(f.paid_date, f.created_at) DESC, f.id DESC
+                    ORDER BY p.payment_date DESC, p.id DESC
                     LIMIT 5
                     """
                 ).fetchall()
@@ -357,8 +367,8 @@ class AcademyHandler(BaseHTTPRequestHandler):
                 "total_students": total_students,
                 "active_students": active_students,
                 "total_courses": total_courses,
-                "total_collected": round(fee_totals["total_collected"], 2),
-                "total_pending": round(fee_totals["total_pending"], 2),
+                "total_collected": round(float(fee_totals["total_collected"]), 2),
+                "total_pending": round(float(fee_totals["total_pending"]), 2),
                 "attendance_rate": att_rate,
                 "attendance_marked": att_today["marked"],
                 "attendance_date": att_date,
@@ -387,7 +397,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
         if not name or not code:
             raise ValueError("Course name and code are required")
         with get_connection() as conn:
-            cur = conn.execute(
+            new_id = conn.insert_returning_id(
                 """
                 INSERT INTO courses (name, code, instructor, schedule, tuition_fee, admission_fee, material_fee, billing_cycle)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -403,7 +413,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
                     (body.get("billing_cycle") or "Monthly").strip(),
                 ),
             )
-            row = conn.execute("SELECT * FROM courses WHERE id = ?", (cur.lastrowid,)).fetchone()
+            row = conn.execute("SELECT * FROM courses WHERE id = ?", (new_id,)).fetchone()
         self._send_json(dict(row), status=201)
 
     def _handle_update_course(self, course_id: int, body: dict) -> None:
@@ -459,7 +469,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
         sql = f"""
             SELECT s.*, c.name AS course_name, c.code AS course_code,
                    COALESCE((SELECT SUM(amount - paid_amount) FROM fee_records f WHERE f.student_id = s.id AND f.amount > f.paid_amount), 0) AS pending_fees,
-                   COALESCE((SELECT ROUND(100.0 * SUM(CASE WHEN a.status IN ('Present', 'Late') THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0), 1)
+                   COALESCE((SELECT ROUND(1000.0 * SUM(CASE WHEN a.status IN ('Present', 'Late') THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)) / 10.0
                              FROM attendance a WHERE a.student_id = s.id), 0) AS attendance_pct
             FROM students s
             LEFT JOIN courses c ON c.id = s.course_id
@@ -470,7 +480,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
             rows = conn.execute(sql, params).fetchall()
         self._send_json([dict(r) for r in rows])
 
-    def _resolve_course_id(self, conn: sqlite3.Connection, body: dict):
+    def _resolve_course_id(self, conn, body: dict):
         custom_name = (body.get("custom_course_name") or "").strip()
         if custom_name:
             existing = conn.execute(
@@ -484,11 +494,10 @@ class AcademyHandler(BaseHTTPRequestHandler):
             while conn.execute("SELECT 1 FROM courses WHERE code = ?", (code,)).fetchone():
                 suffix += 1
                 code = f"{base_code}{suffix}"
-            cur = conn.execute(
+            return conn.insert_returning_id(
                 "INSERT INTO courses (name, code, billing_cycle) VALUES (?, ?, 'Monthly')",
                 (custom_name, code),
             )
-            return cur.lastrowid
 
         course_id = body.get("course_id") or None
         if course_id == "":
@@ -505,10 +514,10 @@ class AcademyHandler(BaseHTTPRequestHandler):
         with get_connection() as conn:
             course_id = self._resolve_course_id(conn, body)
             if not roll_no:
-                next_id = (conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM students").fetchone()[0])
-                roll_no = f"ACA-{next_id:03d}"
+                next_row = conn.execute("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM students").fetchone()
+                roll_no = f"PA-{int(next_row['next_id']):03d}"
 
-            cur = conn.execute(
+            student_id = conn.insert_returning_id(
                 """
                 INSERT INTO students (roll_no, full_name, email, phone, guardian_name, guardian_phone, course_id, join_date, status, notes)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -526,9 +535,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
                     (body.get("notes") or "").strip(),
                 ),
             )
-            student_id = cur.lastrowid
 
-            # Auto-create initial fee record if initial_fee > 0 or course has fees
             initial_fee = float(body.get("initial_fee") or 0)
             if initial_fee <= 0 and course_id is not None:
                 c_row = conn.execute(
@@ -548,11 +555,11 @@ class AcademyHandler(BaseHTTPRequestHandler):
                     (
                         student_id,
                         course_id,
-                        "Initial Admission & Tuition Fee",
+                        "Course / Admission Fee",
                         initial_fee,
                         due_dt,
                         _compute_fee_status(initial_fee, 0.0, due_dt),
-                        "Auto-created on student enrollment",
+                        "Created on student enrollment",
                     ),
                 )
 
@@ -642,8 +649,17 @@ class AcademyHandler(BaseHTTPRequestHandler):
             ORDER BY f.due_date DESC, f.id DESC
         """
         with get_connection() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        self._send_json([dict(r) for r in rows])
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            pay_rows = conn.execute(
+                "SELECT * FROM fee_payments ORDER BY payment_date ASC, id ASC"
+            ).fetchall()
+            payments_by_fee = {}
+            for p in pay_rows:
+                pd = dict(p)
+                payments_by_fee.setdefault(pd["fee_id"], []).append(pd)
+            for r in rows:
+                r["payments"] = payments_by_fee.get(r["id"], [])
+        self._send_json(rows)
 
     def _handle_create_fee(self, body: dict) -> None:
         student_id = body.get("student_id")
@@ -654,9 +670,10 @@ class AcademyHandler(BaseHTTPRequestHandler):
             raise ValueError("Student, title, and positive amount are required")
 
         paid_amount = float(body.get("paid_amount") or 0)
-        paid_date = (body.get("paid_date") or None)
+        paid_date = body.get("paid_date") or None
         if paid_amount > 0 and not paid_date:
             paid_date = date.today().isoformat()
+        method = (body.get("payment_method") or "").strip()
         status = _compute_fee_status(amount, paid_amount, due_date)
 
         with get_connection() as conn:
@@ -665,7 +682,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
                 raise ValueError("Student not found")
             course_id = body.get("course_id") or student["course_id"]
 
-            cur = conn.execute(
+            fee_id = conn.insert_returning_id(
                 """
                 INSERT INTO fee_records (student_id, course_id, title, amount, due_date, paid_amount, paid_date, payment_method, status, notes)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -678,12 +695,59 @@ class AcademyHandler(BaseHTTPRequestHandler):
                     due_date,
                     paid_amount,
                     paid_date,
-                    (body.get("payment_method") or "").strip(),
+                    method,
                     status,
                     (body.get("notes") or "").strip(),
                 ),
             )
-            row = conn.execute("SELECT * FROM fee_records WHERE id = ?", (cur.lastrowid,)).fetchone()
+            if paid_amount > 0:
+                conn.execute(
+                    """
+                    INSERT INTO fee_payments (fee_id, amount, payment_date, payment_method, notes)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (fee_id, paid_amount, paid_date, method, "Initial payment"),
+                )
+            row = conn.execute("SELECT * FROM fee_records WHERE id = ?", (fee_id,)).fetchone()
+        self._send_json(dict(row), status=201)
+
+    def _handle_add_fee_payment(self, fee_id: int, body: dict) -> None:
+        add_amount = float(body.get("amount") or 0)
+        if add_amount <= 0:
+            raise ValueError("Payment amount must be greater than 0")
+        pay_date = (body.get("payment_date") or date.today().isoformat()).strip()
+        method = (body.get("payment_method") or "Cash").strip()
+        notes = (body.get("notes") or "").strip()
+
+        with get_connection() as conn:
+            existing = conn.execute("SELECT * FROM fee_records WHERE id = ?", (fee_id,)).fetchone()
+            if not existing:
+                self._send_error(404, "Fee record not found")
+                return
+
+            new_paid = round(float(existing["paid_amount"]) + add_amount, 2)
+            if new_paid > float(existing["amount"]):
+                raise ValueError(
+                    f"Payment exceeds remaining balance (max ₹{float(existing['amount']) - float(existing['paid_amount']):.2f})"
+                )
+
+            conn.execute(
+                """
+                INSERT INTO fee_payments (fee_id, amount, payment_date, payment_method, notes)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (fee_id, add_amount, pay_date, method, notes),
+            )
+            new_status = _compute_fee_status(float(existing["amount"]), new_paid, existing["due_date"])
+            conn.execute(
+                """
+                UPDATE fee_records
+                SET paid_amount = ?, paid_date = ?, payment_method = ?, status = ?
+                WHERE id = ?
+                """,
+                (new_paid, pay_date, method, new_status, fee_id),
+            )
+            row = conn.execute("SELECT * FROM fee_records WHERE id = ?", (fee_id,)).fetchone()
         self._send_json(dict(row), status=201)
 
     def _handle_generate_fees(self, body: dict) -> None:
@@ -824,20 +888,20 @@ class AcademyHandler(BaseHTTPRequestHandler):
                     s_row = conn.execute("SELECT course_id FROM students WHERE id = ?", (int(student_id),)).fetchone()
                     rec_course_id = s_row["course_id"] if s_row else None
                 if not rec_course_id:
-                    # Fallback to first available course or create General Batch if none exist
                     first_c = conn.execute("SELECT id FROM courses ORDER BY id ASC LIMIT 1").fetchone()
                     if first_c:
                         rec_course_id = first_c["id"]
                     else:
-                        cur = conn.execute("INSERT INTO courses (name, code) VALUES ('General Batch', 'GEN-01')")
-                        rec_course_id = cur.lastrowid
+                        rec_course_id = conn.insert_returning_id(
+                            "INSERT INTO courses (name, code) VALUES ('General Batch', 'GEN-01')"
+                        )
 
                 conn.execute(
                     """
                     INSERT INTO attendance (student_id, course_id, date, status, remarks, updated_at)
-                    VALUES (?, ?, ?, ?, ?, datetime('now'))
+                    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                     ON CONFLICT(student_id, course_id, date)
-                    DO UPDATE SET status = excluded.status, remarks = excluded.remarks, updated_at = datetime('now')
+                    DO UPDATE SET status = excluded.status, remarks = excluded.remarks, updated_at = CURRENT_TIMESTAMP
                     """,
                     (int(student_id), int(rec_course_id), att_date, status, remarks),
                 )
@@ -858,21 +922,69 @@ class AcademyHandler(BaseHTTPRequestHandler):
                 f"""
                 SELECT s.id AS student_id, s.roll_no, s.full_name, c.name AS course_name,
                        COUNT(a.id) AS total_days,
-                       SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END) AS present_days,
-                       SUM(CASE WHEN a.status = 'Late' THEN 1 ELSE 0 END) AS late_days,
-                       SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END) AS absent_days,
-                       SUM(CASE WHEN a.status = 'Excused' THEN 1 ELSE 0 END) AS excused_days,
-                       COALESCE(ROUND(100.0 * SUM(CASE WHEN a.status IN ('Present', 'Late') THEN 1 ELSE 0 END) / NULLIF(COUNT(a.id), 0), 1), 0) AS attendance_pct
+                       COALESCE(SUM(CASE WHEN a.status = 'Present' THEN 1 ELSE 0 END), 0) AS present_days,
+                       COALESCE(SUM(CASE WHEN a.status = 'Late' THEN 1 ELSE 0 END), 0) AS late_days,
+                       COALESCE(SUM(CASE WHEN a.status = 'Absent' THEN 1 ELSE 0 END), 0) AS absent_days,
+                       COALESCE(SUM(CASE WHEN a.status = 'Excused' THEN 1 ELSE 0 END), 0) AS excused_days,
+                       COALESCE(ROUND(1000.0 * SUM(CASE WHEN a.status IN ('Present', 'Late') THEN 1 ELSE 0 END) / NULLIF(COUNT(a.id), 0)) / 10.0, 0) AS attendance_pct
                 FROM students s
                 LEFT JOIN courses c ON c.id = s.course_id
                 LEFT JOIN attendance a ON a.student_id = s.id
                 {where}
-                GROUP BY s.id
+                GROUP BY s.id, c.name
                 ORDER BY s.roll_no ASC
                 """,
                 params,
             ).fetchall()
         self._send_json([dict(r) for r in rows])
+
+    def _handle_student_attendance_log(self, student_id: int) -> None:
+        with get_connection() as conn:
+            student = conn.execute(
+                """
+                SELECT s.id, s.roll_no, s.full_name, c.name AS course_name
+                FROM students s
+                LEFT JOIN courses c ON c.id = s.course_id
+                WHERE s.id = ?
+                """,
+                (student_id,),
+            ).fetchone()
+            if not student:
+                self._send_error(404, "Student not found")
+                return
+            logs = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT a.date, a.status, a.remarks, c.name AS course_name
+                    FROM attendance a
+                    LEFT JOIN courses c ON c.id = a.course_id
+                    WHERE a.student_id = ?
+                    ORDER BY a.date DESC
+                    """,
+                    (student_id,),
+                ).fetchall()
+            ]
+        total = len(logs)
+        present = sum(1 for x in logs if x["status"] == "Present")
+        late = sum(1 for x in logs if x["status"] == "Late")
+        absent = sum(1 for x in logs if x["status"] == "Absent")
+        excused = sum(1 for x in logs if x["status"] == "Excused")
+        pct = round(((present + late) / total) * 100, 1) if total > 0 else 0.0
+        self._send_json(
+            {
+                "student": dict(student),
+                "summary": {
+                    "total_days": total,
+                    "present": present,
+                    "late": late,
+                    "absent": absent,
+                    "excused": excused,
+                    "attendance_pct": pct,
+                },
+                "logs": logs,
+            }
+        )
 
     def _handle_delete_row(self, table: str, item_id: int) -> None:
         with get_connection() as conn:
@@ -886,7 +998,7 @@ class AcademyHandler(BaseHTTPRequestHandler):
 def run_server(host: str = "127.0.0.1", port: int = 8080) -> None:
     init_db()
     server = ThreadingHTTPServer((host, port), AcademyHandler)
-    print(f"Academy Portal running at http://{host}:{port}")
+    print(f"Pioneer Academy Portal running at http://{host}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

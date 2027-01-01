@@ -1,2 +1,1 @@
-# Uses Python standard library only (sqlite3, http.server, hmac, hashlib, json)
-# No external pip packages required.
+psycopg2-binary>=2.9.9

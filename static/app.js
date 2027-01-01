@@ -528,7 +528,8 @@ async function loadFees() {
         <td>${statusBadge(f.status)}</td>
         <td>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            ${bal > 0 ? `<button class="btn btn-primary btn-sm" onclick="openPayModal(${f.id})">Pay</button>` : ""}
+            ${bal > 0 ? `<button class="btn btn-primary btn-sm" onclick="openPayModal(${f.id})">+ Pay</button>` : ""}
+            <button class="btn btn-secondary btn-sm" onclick="openEditFeeModal(${f.id})">Edit</button>
             <button class="btn btn-secondary btn-sm" onclick="openFeeSlipModal(${f.id})">Slip / PDF</button>
             <button class="btn btn-danger btn-sm" onclick="deleteFee(${f.id})">✕</button>
           </div>
@@ -661,36 +662,42 @@ function openGenerateFeesModal() {
 function openPayModal(feeId) {
   const f = state.fees.find((x) => x.id === feeId);
   if (!f) return;
+  const remaining = Math.max(0, Number(f.amount) - Number(f.paid_amount));
   openModal(
-    `Record Payment — ${f.student_name}`,
+    `Add Payment — ${f.student_name}`,
     `<form id="payFeeForm">
-      <div class="muted" style="margin-bottom:12px">${esc(f.title)} • Total: <strong>${money(f.amount)}</strong> • Already Paid: <strong>${money(f.paid_amount)}</strong></div>
+      <div class="fee-breakdown" style="margin-bottom:14px">
+        <div>Fee Item: <strong>${esc(f.title)}</strong></div>
+        <div>Total Fee: <strong>${money(f.amount)}</strong></div>
+        <div>Already Paid: <strong>${money(f.paid_amount)}</strong></div>
+        <div>Remaining: <strong style="color:var(--danger)">${money(remaining)}</strong></div>
+      </div>
       <div class="form-grid">
         <div class="form-group">
-          <label>Total Paid Amount (₹)</label>
-          <input class="input" type="number" step="0.01" min="0" max="${f.amount}" name="paid_amount" value="${f.amount}" required />
+          <label>New Payment Amount (₹) *</label>
+          <input class="input" type="number" step="0.01" min="0.01" max="${remaining}" name="amount" value="${remaining}" required />
         </div>
         <div class="form-group">
-          <label>Payment Date</label>
-          <input class="input" type="date" name="paid_date" value="${todayISO()}" required />
+          <label>Payment Date *</label>
+          <input class="input" type="date" name="payment_date" value="${todayISO()}" required />
         </div>
         <div class="form-group full">
           <label>Payment Method</label>
           <select class="input" name="payment_method">
             <option value="Cash">Cash</option>
-            <option value="Card">Card</option>
-            <option value="Bank Transfer">Bank Transfer</option>
             <option value="UPI / Online">UPI / Online</option>
+            <option value="Bank Transfer">Bank Transfer</option>
+            <option value="Card">Card</option>
           </select>
         </div>
         <div class="form-group full">
           <label>Notes / Receipt Ref</label>
-          <input class="input" name="notes" value="${esc(f.notes || "")}" />
+          <input class="input" name="notes" placeholder="e.g. 2nd Installment" />
         </div>
       </div>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save Payment</button>
+        <button type="submit" class="btn btn-primary">Add Payment</button>
       </div>
     </form>`
   );
@@ -699,10 +706,69 @@ function openPayModal(feeId) {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target).entries());
     try {
-      await api(`/api/fees/${feeId}`, { method: "PUT", body: JSON.stringify(body) });
-      toast("Payment recorded");
+      await api(`/api/fees/${feeId}/payments`, { method: "POST", body: JSON.stringify(body) });
+      toast("Installment payment recorded");
       closeModal();
       await loadFees();
+      if (state.view === "dashboard") await loadDashboard();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+
+function openEditFeeModal(feeId) {
+  const f = state.fees.find((x) => x.id === feeId);
+  if (!f) return;
+  openModal(
+    `Edit Fee Record — ${f.student_name}`,
+    `<form id="editFeeForm">
+      <div class="form-grid">
+        <div class="form-group full">
+          <label>Fee Title *</label>
+          <input class="input" name="title" required value="${esc(f.title)}" />
+        </div>
+        <div class="form-group">
+          <label>Total Fee Amount (₹) *</label>
+          <input class="input" type="number" step="0.01" min="0" name="amount" required value="${f.amount}" />
+        </div>
+        <div class="form-group">
+          <label>Total Paid So Far (₹)</label>
+          <input class="input" type="number" step="0.01" min="0" name="paid_amount" required value="${f.paid_amount}" />
+        </div>
+        <div class="form-group">
+          <label>Due Date *</label>
+          <input class="input" type="date" name="due_date" required value="${esc(f.due_date)}" />
+        </div>
+        <div class="form-group">
+          <label>Payment Method</label>
+          <select class="input" name="payment_method">
+            ${["", "Cash", "UPI / Online", "Bank Transfer", "Card"]
+              .map((m) => `<option value="${m}" ${f.payment_method === m ? "selected" : ""}>${m || "-- None --"}</option>`)
+              .join("")}
+          </select>
+        </div>
+        <div class="form-group full">
+          <label>Notes</label>
+          <input class="input" name="notes" value="${esc(f.notes || "")}" />
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Changes</button>
+      </div>
+    </form>`
+  );
+
+  document.getElementById("editFeeForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target).entries());
+    try {
+      await api(`/api/fees/${feeId}`, { method: "PUT", body: JSON.stringify(body) });
+      toast("Fee record updated");
+      closeModal();
+      await loadFees();
+      if (state.view === "dashboard") await loadDashboard();
     } catch (err) {
       toast(err.message, true);
     }
@@ -757,9 +823,33 @@ function buildFeeSlipHTML(f) {
       </table>
 
       <div style="font-size:12.5px;color:#334155;display:grid;gap:4px">
-        <div><strong>Payment Method:</strong> ${esc(f.payment_method || "Not yet paid")} &nbsp;|&nbsp; <strong>Payment Date:</strong> ${esc(f.paid_date || "—")}</div>
+        <div><strong>Latest Payment Method:</strong> ${esc(f.payment_method || "Not yet paid")} &nbsp;|&nbsp; <strong>Latest Payment Date:</strong> ${esc(f.paid_date || "—")}</div>
         ${f.notes ? `<div><strong>Notes:</strong> ${esc(f.notes)}</div>` : ""}
       </div>
+
+      ${f.payments && f.payments.length ? `
+      <div style="margin-top:12px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px;color:#334155">INSTALLMENT / PAYMENT HISTORY</div>
+        <table class="slip-table" style="margin-bottom:6px">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Method</th>
+              <th>Notes</th>
+              <th style="text-align:right">Amount Paid</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${f.payments.map((p) => `
+              <tr>
+                <td>${esc(p.payment_date)}</td>
+                <td>${esc(p.payment_method || "—")}</td>
+                <td>${esc(p.notes || "—")}</td>
+                <td style="text-align:right">${money(p.amount)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>` : ""}
 
       <div class="slip-signatures">
         <div class="slip-sig-line">Student / Parent Signature</div>
@@ -894,25 +984,84 @@ async function loadAttendanceReport() {
   state.attendanceReport = await api(`/api/attendance/report${params}`);
   const tbody = document.getElementById("attendanceReportBody");
   if (!state.attendanceReport.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="muted">No attendance records yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="10" class="muted">No attendance records yet.</td></tr>`;
     return;
   }
   tbody.innerHTML = state.attendanceReport
-    .map(
-      (r) => `
+    .map((r) => {
+      const pct = Number(r.attendance_pct || 0);
+      const barColor = pct >= 75 ? "#059669" : pct >= 50 ? "#d97706" : "#dc2626";
+      return `
       <tr>
         <td><strong>${esc(r.roll_no)}</strong></td>
         <td><strong>${esc(r.full_name)}</strong></td>
         <td>${esc(r.course_name || "—")}</td>
-        <td>${r.present_days}</td>
-        <td>${r.late_days}</td>
-        <td>${r.absent_days}</td>
-        <td>${r.excused_days}</td>
-        <td>${r.total_days}</td>
-        <td><strong>${r.attendance_pct}%</strong></td>
-      </tr>`
-    )
+        <td><span class="badge badge-success">${r.present_days}</span></td>
+        <td><span class="badge badge-warning">${r.late_days}</span></td>
+        <td><span class="badge badge-danger">${r.absent_days}</span></td>
+        <td><span class="badge badge-info">${r.excused_days}</span></td>
+        <td><strong>${r.total_days}</strong></td>
+        <td>
+          <div class="att-bar-wrap">
+            <div class="att-bar-track"><div class="att-bar-fill" style="width:${pct}%;background:${barColor}"></div></div>
+            <strong>${pct}%</strong>
+          </div>
+        </td>
+        <td>
+          <button class="btn btn-secondary btn-sm" onclick="openStudentAttendanceModal(${r.student_id})">View Log</button>
+        </td>
+      </tr>`;
+    })
     .join("");
+}
+
+async function openStudentAttendanceModal(studentId) {
+  try {
+    const data = await api(`/api/attendance/student/${studentId}`);
+    const s = data.student;
+    const sum = data.summary;
+    const rowsHtml = data.logs.length
+      ? data.logs
+          .map(
+            (l) => `
+          <tr>
+            <td>${esc(l.date)}</td>
+            <td>${esc(l.course_name || "—")}</td>
+            <td>${statusBadge(l.status)}</td>
+            <td>${esc(l.remarks || "—")}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">No attendance marked for this student yet.</td></tr>`;
+
+    openModal(
+      `Attendance Record — ${s.full_name} (${s.roll_no})`,
+      `<div class="fee-breakdown" style="margin-bottom:14px">
+        <div>Class / Course: <strong>${esc(s.course_name || "Unassigned")}</strong></div>
+        <div>Attendance Rate: <strong>${sum.attendance_pct}%</strong></div>
+        <div>Present: <strong>${sum.present}</strong> &nbsp;|&nbsp; Late: <strong>${sum.late}</strong></div>
+        <div>Absent: <strong>${sum.absent}</strong> &nbsp;|&nbsp; Excused: <strong>${sum.excused}</strong></div>
+      </div>
+      <div class="table-wrap" style="max-height:320px;overflow-y:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Class</th>
+              <th>Status</th>
+              <th>Remarks</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" onclick="closeModal()">Close</button>
+      </div>`
+    );
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 // --- Event Wiring ---
